@@ -15,6 +15,14 @@ base {
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(17)
 
+// Dev-only scripted client UI walkthrough (gradlew runClient -PuiSmoke=true); never packaged into the jar.
+sourceSets {
+    devui {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+
 println "Java: ${System.getProperty 'java.version'}, JVM: ${System.getProperty 'java.vm.version'} (${System.getProperty 'java.vendor'}), Arch: ${System.getProperty 'os.arch'}"
 minecraft {
 
@@ -39,6 +47,14 @@ minecraft {
 
         client {
             property 'forge.enabledGameTestNamespaces', mod_id
+            property 'cacxvecompat.uiSmoke', project.findProperty('uiSmoke') ?: 'false'
+            if (project.findProperty('uiSmoke') == 'true')
+                args '--width', '1600', '--height', '900'
+            mods {
+                "${mod_id}" {
+                    source sourceSets.devui
+                }
+            }
         }
 
         server {
@@ -47,6 +63,8 @@ minecraft {
         }
 
         gameTestServer {
+            // Own directory so the world can be wiped before every run (see resetGameTestWorld).
+            workingDirectory project.file('run-gametest')
             property 'forge.enabledGameTestNamespaces', mod_id
         }
 
@@ -60,6 +78,20 @@ minecraft {
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
+// GameTests run in a throwaway world: the GameTest server reuses its working directory's world storage,
+// so stale docks, routes, wagons and village factions would otherwise leak between runs.
+def resetGameTestWorld = tasks.register('resetGameTestWorld', Delete) {
+    delete 'run-gametest/world'
+}
+// GameTest templates are read from <run dir>/gameteststructures; src/main/resources holds the source copies.
+def syncGameTestStructures = tasks.register('syncGameTestStructures', Copy) {
+    from 'src/main/resources/gameteststructures'
+    into 'run-gametest/gameteststructures'
+}
+tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    dependsOn resetGameTestWorld, syncGameTestStructures
+}
+
 repositories {
     flatDir {
         dir 'libs'
@@ -70,10 +102,10 @@ dependencies {
 
     minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
 
-    implementation fg.deobf('blank:caravansconvoys-forge-1.0.5-1.20.1:java17')
+    implementation fg.deobf('blank:caravansconvoys-forge-1.0.14-1.20.1:java17')
     implementation fg.deobf('blank:trotting_wagons:1.0.4')
     implementation fg.deobf('blank:geckolib-forge-1.20.1:4.8.4')
-    implementation fg.deobf('blank:village_recruits-1.0.7.93TC:127')
+    implementation fg.deobf('blank:village_recruits-1.0.7.93TC:210')
     implementation fg.deobf('blank:recruits-1.20.1:1.15.2')
     implementation fg.deobf('blank:workers-1.20.1:2.0.3')
     implementation fg.deobf('blank:jei-1.20.1-forge:15.20.0.112')

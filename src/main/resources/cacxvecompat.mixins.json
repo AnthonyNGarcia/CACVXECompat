@@ -6,17 +6,15 @@
   "refmap": "cacxvecompat.refmap.json",
   "mixins": [
     "CaravanDockOpenMixin",
-    "VillageFactionManagerMixin",
+    "DockRegistryAccessor",
     "DockRegistryMixin",
     "DockRegistryRouteMixin",
     "WagonArrivalMixin",
-     "WagonDispatchMixin",
+    "WagonCoachAccessor",
+    "WagonDispatchMixin",
     "WagonReturnMixin"
   ],
-  "client": [
-    "RouteSelectionScreenMixin",
-    "ScreenAccessor"
-  ],
+  "client": [],
   "injectors": {
     "defaultRequire": 1
   }

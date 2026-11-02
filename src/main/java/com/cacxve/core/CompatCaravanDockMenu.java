@@ -21,6 +21,7 @@ public class CompatCaravanDockMenu extends AbstractContainerMenu
 {
     private final ContainerLevelAccess access;
     private final net.minecraft.core.BlockPos pos;
+    private final CaravanDockBlockEntity dock;
     private final Container samples;
     private final Container wagon;
     private final ContainerData amounts;
@@ -30,6 +31,7 @@ public class CompatCaravanDockMenu extends AbstractContainerMenu
     {
         super(CaravansAndConvoysCompat.COMPAT_DOCK_MENU.get(), containerId);
         pos = dock.getBlockPos();
+        this.dock = dock;
         access = ContainerLevelAccess.create(dock.getLevel(), pos);
         samples = dock.offerSamples();
         wagon = dock.wagonSlot();
@@ -43,6 +45,7 @@ public class CompatCaravanDockMenu extends AbstractContainerMenu
     {
         super(CaravansAndConvoysCompat.COMPAT_DOCK_MENU.get(), containerId);
         pos = buffer.readBlockPos();
+        dock = null;
         access = ContainerLevelAccess.NULL;
         samples = new SimpleContainer(2);
         wagon = new SimpleContainer(1);
@@ -97,10 +100,8 @@ public class CompatCaravanDockMenu extends AbstractContainerMenu
     {
         if ((slotId == 0 || slotId == 1) && clickType == ClickType.PICKUP)
         {
-            Slot slot = slots.get(slotId);
             ItemStack carried = getCarried();
-            slot.set(carried.isEmpty() ? ItemStack.EMPTY : carried.copyWithCount(1));
-            syncSamplesToRecord();
+            setSample(slotId, carried.isEmpty() ? ItemStack.EMPTY : carried.copyWithCount(1));
             return;
         }
         super.clicked(slotId, button, clickType, player);
@@ -110,31 +111,36 @@ public class CompatCaravanDockMenu extends AbstractContainerMenu
     public ItemStack quickMoveStack(Player player, int index)
     {
         if (index == 0 || index == 1)
-        {
-            slots.get(index).set(ItemStack.EMPTY);
-            syncSamplesToRecord();
-            return ItemStack.EMPTY;
-        }
+            setSample(index, ItemStack.EMPTY);
         return ItemStack.EMPTY;
     }
 
-    private void syncSamplesToRecord()
+    /**
+     * Sample slots are the player's draft (barter search, market offer). They only rewrite the dock
+     * record while the dock is idle, so an active route or posted market offer keeps its terms.
+     */
+    private void setSample(int slotId, ItemStack sample)
     {
+        if (dock == null)
+        {
+            slots.get(slotId).set(sample);
+            return;
+        }
+        ItemStack exportSample = slotId == 0 ? sample : samples.getItem(0);
+        ItemStack importSample = slotId == 1 ? sample : samples.getItem(1);
+        dock.setOfferSamples(exportSample, importSample);
         access.execute((level, blockPos) ->
         {
-            if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel))
+            if (!(level instanceof net.minecraft.server.level.ServerLevel serverLevel)
+                    || VillageTradeManager.route(blockPos) != null || PlayerMarket.isListed(serverLevel, blockPos))
                 return;
-            ItemStack exportSample = samples.getItem(0);
-            ItemStack importSample = samples.getItem(1);
             com.warborn.caravansconvoys.trade.DockRegistry registry =
                     com.warborn.caravansconvoys.trade.DockRegistry.get(serverLevel);
             var record = registry.record(blockPos);
-            record.exportId = exportSample.isEmpty() ? ""
-                    : net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(exportSample.getItem()).toString();
-            record.exportAmt = exportSample.isEmpty() ? 0 : 1;
-            record.wantId = importSample.isEmpty() ? ""
-                    : net.minecraftforge.registries.ForgeRegistries.ITEMS.getKey(importSample.getItem()).toString();
-            record.wantAmt = importSample.isEmpty() ? 0 : 1;
+            record.exportId = VillageTradeManager.sampleId(dock, 0);
+            record.exportAmt = record.exportId.isEmpty() ? 0 : 1;
+            record.wantId = VillageTradeManager.sampleId(dock, 1);
+            record.wantAmt = record.wantId.isEmpty() ? 0 : 1;
             registry.setDirty();
         });
     }

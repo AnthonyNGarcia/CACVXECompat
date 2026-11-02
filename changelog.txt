@@ -1,3 +1,43 @@
+1.2.0
+====
+Tested with: Minecraft 1.20.1, Forge 47.4.10, Caravans & Convoys 1.0.14,
+Villager Recruits: Village Expansion 1.0.7.23 (village_recruits-1.0.7.93TC-210),
+Villager Recruits 1.15.2, Villager Workers 2.0.3.
+
+- Fixed the startup crash with current Caravans & Convoys releases
+- Now requires Caravans & Convoys 1.0.14+ and Village Expansion 1.0.7.93TC-127+
+- New: player market. The dock screen has two tabs:
+  - Villages: village routes as before (Find Trades, 1x-10x bulk multipliers)
+  - Players: post this dock's offer (Export = what you give, Import = what you want, plus
+    amounts) and Browse Offers. Accepting an offer sends YOUR caravan to the seller's chest; it
+    repeats while both chests can fulfil the deal. A seller never needs a caravan of their own.
+  - Offers are only listed while the seller's chest holds the goods and has room for the payment
+    (payments already on the road are counted).
+  - Trade between your own docks: your other docks' offers are listed first (marked "your dock"),
+    so a deal between two of your docks moves goods both ways between locations. For one-way
+    hauling, use Caravans & Convoys' Freight Dock.
+  - Max trades: sellers can cap how many times an offer is filled in total (the offer is
+    withdrawn when the cap is reached); buyers can cap how many trips a deal makes. Blank or 0
+    means no limit. Progress (e.g. "3/10 trades") shows in the dock status and the market.
+- New: dock names. Docks are named "<player> Dock 1", "<player> Dock 2", ... by default and the
+  owner can rename them from the dock screen's title bar.
+- New: Stop button ends a village route or player deal (the trip in progress finishes)
+- Find Trades reworked: with empty sample slots it lists each village once with its specialty;
+  put an item in Export and/or Import to list that village's matching offers. The list is
+  paginated and no longer runs past the Back button.
+- Routes, deals, offers and dock names are now saved with the world, so they survive restarts and
+  future updates of this mod. Routes from 1.0.x were never saved: select them again once.
+- Village names now come from Village Expansion itself (its villageNamesEnabled option); this mod
+  no longer renames villages, teams or claims
+- Freight docks and creative docks keep their native Caravans & Convoys screens
+- Opening an unclaimed dock claims it, like the native screen does
+- Editing the Export/Import sample slots no longer breaks a running route or a posted offer
+- Server and clients must both run 1.2.0
+
+1.0.1
+====
+- Tested with Village Expansion 1.0.7.17 (village_recruits-1.0.7.93TC-127)
+
 1.0.0
 ====
 - Initial release

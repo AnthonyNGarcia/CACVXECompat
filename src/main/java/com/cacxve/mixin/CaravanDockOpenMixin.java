@@ -2,8 +2,10 @@ package com.cacxve.mixin;
 
 import com.cacxve.core.CompatCaravanDockMenu;
 import com.cacxve.core.VillageTradeManager;
+import com.warborn.caravansconvoys.CaravansConvoys;
 import com.warborn.caravansconvoys.block.CaravanDockBlock;
 import com.warborn.caravansconvoys.block.CaravanDockBlockEntity;
+import com.warborn.caravansconvoys.trade.DockRegistry;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
@@ -33,8 +35,17 @@ public class CaravanDockOpenMixin
                 || !(player instanceof ServerPlayer serverPlayer)
                 || !(serverLevel.getBlockEntity(pos) instanceof CaravanDockBlockEntity dock))
             return;
+        // Creative and freight docks (subclasses sharing this use()) keep their native screens.
+        if (!state.is(CaravansConvoys.CARAVAN_DOCK.get()))
+            return;
         if (VillageTradeManager.isVillageEndpoint(serverLevel, pos))
             return;
+        DockRegistry registry = DockRegistry.get(serverLevel);
+        if (registry.record(pos).owner == null && dock.getOwner() == null)
+        {
+            registry.claim(serverLevel, pos, serverPlayer.getUUID(), serverPlayer.getGameProfile().getName());
+            dock.setOwner(serverPlayer.getUUID());
+        }
         if (!VillageTradeManager.canAccessDock(dock.getOwner(), serverPlayer.getUUID(), false))
         {
             callback.setReturnValue(InteractionResult.FAIL);

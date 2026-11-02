@@ -3,6 +3,7 @@ package com.cacxve.gametest;
 import com.cacxve.core.CompatCaravanDockMenu;
 import com.cacxve.core.Config;
 import com.cacxve.core.DispatchTestProbe;
+import com.cacxve.core.VillageOffers;
 import com.cacxve.core.VillageTradeManager;
 import com.example.villagerecruits.faction.VillageFaction;
 import com.example.villagerecruits.faction.VillageFactionManager;
@@ -15,9 +16,9 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
@@ -29,19 +30,16 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
- * Server-side equivalent of the production UI flow: a blank player dock requests the native route
- * report, chooses a multiplier before selecting a trade, selects the reported village option, and
- * later changes the multiplier again after the menu is reconstructed. All assertions use the real
- * DockRegistry records and CompatCaravanDockMenu data backing the client screen.
+ * Server-side equivalent of the production UI flow: a blank player dock gets one Find Trades summary row
+ * per village, sets its sample slots to see the village's offers, chooses a multiplier before selecting a
+ * trade, selects it, and later changes the multiplier again after the menu is reconstructed. All assertions
+ * use the real DockRegistry records and CompatCaravanDockMenu data backing the client screen.
  */
 @GameTestHolder(com.cacxve.core.CaravansAndConvoysCompat.MOD_ID)
 public class UiMultiplierFlowGameTest
 {
-    private static final Pattern TRADE_ID = Pattern.compile("\\[trade=([^]]+)]");
     private static final Config.TradeDefinition FLOW_TRADE =
             new Config.TradeDefinition("ui_flow_trade", "minecraft:wheat", "minecraft:iron_ingot", 24, 4, "");
 
@@ -95,11 +93,26 @@ public class UiMultiplierFlowGameTest
         registry.setDirty();
 
         VillageTradeManager.setRouteMultiplier(level, player, playerAbs, 5);
-        List<Component> report = registry.matchReport(level, playerAbs, playerDock);
-        String selectedTradeId = tradeIdFor(report, FLOW_TRADE.id());
+        VillageOffers.Snapshot overview = VillageOffers.snapshot(level, playerAbs);
+        if (!overview.overview() || overview.entries().stream().anyMatch(entry -> !entry.summary())
+                || overview.entries().stream().filter(entry -> entry.village().equals(villageAbs)).count() != 1)
+        {
+            helper.fail("A blank dock's Find Trades must list each village exactly once, as a summary: " + overview);
+            return;
+        }
+
+        CompatCaravanDockMenu draft = new CompatCaravanDockMenu(1, player.getInventory(), playerDock);
+        draft.setCarried(new ItemStack(Items.IRON_INGOT));
+        draft.clicked(0, 0, ClickType.PICKUP, player);
+        draft.setCarried(new ItemStack(Items.WHEAT));
+        draft.clicked(1, 0, ClickType.PICKUP, player);
+        draft.setCarried(ItemStack.EMPTY);
+        String selectedTradeId = VillageOffers.snapshot(level, playerAbs).entries().stream()
+                .filter(entry -> entry.village().equals(villageAbs) && FLOW_TRADE.id().equals(entry.tradeId()))
+                .map(VillageOffers.Entry::tradeId).findFirst().orElse(null);
         if (selectedTradeId == null)
         {
-            helper.fail("Native route report did not list the faction-backed village for a blank player dock: " + report);
+            helper.fail("Find Trades did not list the village's iron-for-wheat trade for the sample items");
             return;
         }
 
@@ -148,19 +161,6 @@ public class UiMultiplierFlowGameTest
             assertMenuState(player, playerDock, 12, 72, 3, "persisted menu after both wagon trips");
             helper.succeed();
         });
-    }
-
-    private static String tradeIdFor(List<Component> report, String expected)
-    {
-        if (report == null)
-            return null;
-        for (Component line : report)
-        {
-            Matcher matcher = TRADE_ID.matcher(line.getString());
-            if (matcher.find() && expected.equals(matcher.group(1)))
-                return matcher.group(1);
-        }
-        return null;
     }
 
     private static void assertMenuState(ServerPlayer player, CaravanDockBlockEntity dock,

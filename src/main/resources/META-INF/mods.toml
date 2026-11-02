@@ -67,14 +67,15 @@ description='''${mod_description}'''
 [[dependencies.${mod_id}]]
     modId="caravansconvoys"
     mandatory=true
-    versionRange="[1.0.5,)"
+    # 1.0.14 changed WagonCoachEntity.dispatch to List<ItemStack>; older versions crash WagonDispatchMixin.
+    versionRange="[1.0.14,)"
     ordering="AFTER"
     side="BOTH"
 
 [[dependencies.${mod_id}]]
     modId="village_recruits"
     mandatory=true
-    versionRange="[1.0.7.93TC-80,)"
+    versionRange="[1.0.7.93TC-127,)"
     ordering="AFTER"
     side="BOTH"
 

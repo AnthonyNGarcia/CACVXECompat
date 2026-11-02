@@ -3,6 +3,7 @@ package com.cacxve.gametest;
 import com.cacxve.core.CompatCaravanDockMenu;
 import com.cacxve.core.Config;
 import com.cacxve.core.DispatchTestProbe;
+import com.cacxve.core.VillageOffers;
 import com.cacxve.core.VillageTradeManager;
 import com.example.villagerecruits.faction.VillageFaction;
 import com.example.villagerecruits.faction.VillageFactionManager;
@@ -15,7 +16,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTest;
 import net.minecraft.gametest.framework.GameTestAssertException;
 import net.minecraft.gametest.framework.GameTestHelper;
-import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.inventory.ClickType;
@@ -30,20 +30,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Production-path test for computed barter: the player places an iron block export sample and an
- * oak log import sample into the compat dock menu, the native route report computes whole-number
- * quantities from the emerald values (1 iron block sells for 2 emeralds, 16 oak logs cost 3
- * emeralds, lcm budget 6 -> 3 iron blocks for 32 oak logs), and selecting that computed route
- * runs a real wagon trip with the computed amounts.
+ * oak log import sample into the compat dock menu, Find Trades computes whole-number quantities from
+ * the emerald values (1 iron block sells for 2 emeralds, 16 oak logs cost 3 emeralds, lcm budget 6 ->
+ * 3 iron blocks for 32 oak logs), and selecting that computed route runs a real wagon trip with the
+ * computed amounts.
  */
 @GameTestHolder(com.cacxve.core.CaravansAndConvoysCompat.MOD_ID)
 public class ComputedOfferGameTest
 {
-    private static final Pattern TRADE_ID = Pattern.compile("\\[trade=([^]]+)]");
     private static final Config.TradeDefinition IRON_SELL =
             new Config.TradeDefinition("test_iron_block_sell", "minecraft:emerald", "minecraft:iron_block", 2, 1, "");
     private static final Config.TradeDefinition OAK_BUY =
@@ -115,13 +112,16 @@ public class ComputedOfferGameTest
             return;
         }
 
-        List<Component> report = registry.matchReport(level, playerAbs, playerDock);
-        String selectedTradeId = tradeIdFor(report, COMPUTED_ID);
-        if (selectedTradeId == null)
+        VillageOffers.Snapshot offers = VillageOffers.snapshot(level, playerAbs);
+        VillageOffers.Entry computed = offers.entries().stream()
+                .filter(entry -> entry.village().equals(villageAbs) && COMPUTED_ID.equals(entry.tradeId()))
+                .findFirst().orElse(null);
+        if (offers.overview() || computed == null || computed.receiveAmount() != 32 || computed.payAmount() != 3)
         {
-            helper.fail("Native route report did not compute a barter offer for the sample pair: " + report);
+            helper.fail("Find Trades did not compute the 3 iron blocks for 32 oak logs offer: " + offers);
             return;
         }
+        String selectedTradeId = computed.tradeId();
 
         VillageTradeManager.selectRoute(level, player, playerAbs, villageAbs, selectedTradeId, 1);
 
@@ -160,19 +160,6 @@ public class ComputedOfferGameTest
                         + countItem(chest, Items.OAK_LOG));
             helper.succeed();
         });
-    }
-
-    private static String tradeIdFor(List<Component> report, String expected)
-    {
-        if (report == null)
-            return null;
-        for (Component line : report)
-        {
-            Matcher matcher = TRADE_ID.matcher(line.getString());
-            if (matcher.find() && expected.equals(matcher.group(1)))
-                return matcher.group(1);
-        }
-        return null;
     }
 
     private static int countItem(ChestBlockEntity chest, net.minecraft.world.item.Item item)

@@ -8,42 +8,90 @@ import com.warborn.caravansconvoys.CaravansConvoys;
 import com.warborn.caravansconvoys.block.CaravanDockBlockEntity;
 import com.warborn.caravansconvoys.entity.WagonCoachEntity;
 import com.warborn.caravansconvoys.trade.DockRegistry;
+import com.warborn.caravansconvoys.wagon.WagonRig;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.world.item.ItemStack;
+import net.minecraft.util.RandomSource;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.scores.PlayerTeam;
+import net.minecraftforge.fml.loading.FMLPaths;
+import net.minecraftforge.registries.ForgeRegistries;
 import org.slf4j.Logger;
 
 import java.nio.charset.StandardCharsets;
-import java.util.UUID;
-import java.util.Map;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import net.minecraft.util.RandomSource;
-import net.minecraftforge.fml.loading.FMLPaths;
 
 public final class VillageTradeManager
 {
     private static final Logger LOGGER = LogUtils.getLogger();
+    /** Forced re-service cadence for player deals; every forced attempt re-checks the seller's chest. */
+    private static final int PLAYER_ROUTE_SERVICE_TICKS = 20;
     private static long ticksUntilScan;
     private static long ticksUntilForceService;
-    private static final Map<BlockPos, BlockPos> SELECTED_ROUTES = new ConcurrentHashMap<>();
+    private static final Map<BlockPos, RouteEntry> SELECTED_ROUTES = new ConcurrentHashMap<>();
     private static final Map<BlockPos, String> ACTIVE_TRADES = new ConcurrentHashMap<>();
     private static final Map<BlockPos, Integer> ROUTE_MULTIPLIERS = new ConcurrentHashMap<>();
     private static final Map<BlockPos, Integer> PENDING_MULTIPLIERS = new ConcurrentHashMap<>();
     private static final Map<BlockPos, Integer> TARGET_MULTIPLIERS = new ConcurrentHashMap<>();
-    private static volatile BlockPos LAST_SELECTED_ROUTE;
+    private static final Map<BlockPos, Integer> NEXT_PLAYER_ROUTE_SERVICE = new ConcurrentHashMap<>();
     private static boolean tradeConfigLoaded;
     private static VillageTypeData villageTypeData;
+    private static volatile Set<UUID> villageOwners;
+    private static volatile int villageOwnersFactionCount = -1;
 
     private VillageTradeManager()
     {
+    }
+
+    /** Restores persisted routes for the server that just started (static state must not leak between worlds). */
+    public static void onServerStarted(MinecraftServer server)
+    {
+        clearState();
+        RouteData data = routeData(server);
+        SELECTED_ROUTES.putAll(data.routes());
+        ROUTE_MULTIPLIERS.putAll(data.routeMultipliers());
+        ACTIVE_TRADES.putAll(data.activeTrades());
+        TARGET_MULTIPLIERS.putAll(data.targetMultipliers());
+        if (!SELECTED_ROUTES.isEmpty())
+            LOGGER.info("Restored {} caravan routes", SELECTED_ROUTES.size());
+    }
+
+    public static void onServerStopped()
+    {
+        clearState();
+    }
+
+    private static void clearState()
+    {
+        SELECTED_ROUTES.clear();
+        ACTIVE_TRADES.clear();
+        ROUTE_MULTIPLIERS.clear();
+        PENDING_MULTIPLIERS.clear();
+        TARGET_MULTIPLIERS.clear();
+        NEXT_PLAYER_ROUTE_SERVICE.clear();
+        tradeConfigLoaded = false;
+        villageTypeData = null;
+        villageOwners = null;
+        villageOwnersFactionCount = -1;
+        ticksUntilScan = 0;
+        ticksUntilForceService = 0;
     }
 
     public static void tick(MinecraftServer server)
@@ -59,7 +107,7 @@ public final class VillageTradeManager
         if (--ticksUntilForceService <= 0)
         {
             ticksUntilForceService = 5;
-            forceServiceStalledRoutes(level);
+            forceServiceStalledRoutes(server);
         }
 
         if (--ticksUntilScan > 0)
@@ -79,11 +127,12 @@ public final class VillageTradeManager
                 VillageTradeData::new,
                 "cacxvecompat_village_trades"
         );
-            villageTypeData = level.getDataStorage().computeIfAbsent(
+        villageTypeData = level.getDataStorage().computeIfAbsent(
                 VillageTypeData::load,
                 VillageTypeData::new,
                 "cacxvecompat_village_types"
-            );
+        );
+        refreshVillageOwners();
         cleanupLegacyTradeDocks(level, data);
 
         if (Config.villageTrades.isEmpty())
@@ -116,13 +165,13 @@ public final class VillageTradeManager
             }
             ensureCreativeVillageDock(level, dockPos);
             LOGGER.debug("Using village trade endpoint {} for {}", dockPos, faction.id);
-                BlockPos activeDockPos = dockPos;
-                String activeId = ACTIVE_TRADES.get(activeDockPos);
-                if (activeId != null && activeId.startsWith("computed_"))
-                    continue;
-                Config.TradeDefinition active = trades.stream()
-                    .filter(trade -> trade.id().equals(activeId))
-                    .findFirst().orElse(trades.get(0));
+            BlockPos activeDockPos = dockPos;
+            String activeId = ACTIVE_TRADES.get(activeDockPos);
+            if (activeId != null && activeId.startsWith("computed_"))
+                continue;
+            Config.TradeDefinition active = trades.stream()
+                .filter(trade -> trade.id().equals(activeId))
+                .findFirst().orElse(trades.get(0));
             active = Config.multiplyTrade(active, TARGET_MULTIPLIERS.getOrDefault(activeDockPos, 1));
             configureDock(level, dockPos, faction, active);
         }
@@ -148,6 +197,7 @@ public final class VillageTradeManager
                 LOGGER.info("Wagon returned home at {}; before service wagon={} operating={}",
                     homePos, before == null ? null : before.wagonId,
                     before != null && before.operating);
+                NEXT_PLAYER_ROUTE_SERVICE.remove(homePos);
                 registry.serviceDock(level, homePos, dock, true);
                 DockRegistry.Record after = registry.peek(homePos);
                 LOGGER.info("Return service completed at {}; after service wagon={} operating={}",
@@ -162,20 +212,30 @@ public final class VillageTradeManager
     }
 
     /**
-     * Safety-net poll (runs ~once/sec, see tick()): force-services any selected route whose wagon is
+     * Safety-net poll (runs every 5 ticks, see tick()): force-services any selected route whose wagon is
      * idle at home. serviceDock() with force=true also bypasses DEFAULT_SURPLUS_FLOOR (native default 64),
      * without which the native per-tick block ticker would never redispatch modest player stockpiles.
+     * Player deals are retried at most once a second because each attempt inspects the seller's chest.
      */
-    private static void forceServiceStalledRoutes(ServerLevel level)
+    private static void forceServiceStalledRoutes(MinecraftServer server)
     {
         if (SELECTED_ROUTES.isEmpty())
             return;
 
-        DockRegistry registry = DockRegistry.get(level);
-        for (BlockPos playerDockPos : SELECTED_ROUTES.keySet())
+        int now = server.getTickCount();
+        for (Map.Entry<BlockPos, RouteEntry> entry : SELECTED_ROUTES.entrySet())
         {
+            BlockPos playerDockPos = entry.getKey();
+            RouteEntry route = entry.getValue();
             try
             {
+                if (route.kind() == RouteKind.PLAYER
+                        && now < NEXT_PLAYER_ROUTE_SERVICE.getOrDefault(playerDockPos, Integer.MIN_VALUE))
+                    continue;
+                ServerLevel level = levelFor(server, route.dimension());
+                if (level == null)
+                    continue;
+                DockRegistry registry = DockRegistry.get(level);
                 DockRegistry.Record record = registry.peek(playerDockPos);
                 if (record == null || !record.operating || record.wagonId == null)
                     continue;
@@ -183,6 +243,8 @@ public final class VillageTradeManager
                     continue;
                 if (!(level.getBlockEntity(playerDockPos) instanceof CaravanDockBlockEntity dock))
                     continue;
+                if (route.kind() == RouteKind.PLAYER)
+                    NEXT_PLAYER_ROUTE_SERVICE.put(playerDockPos, now + PLAYER_ROUTE_SERVICE_TICKS);
                 registry.serviceDock(level, playerDockPos, dock, true);
             }
             catch (Exception e)
@@ -192,18 +254,40 @@ public final class VillageTradeManager
         }
     }
 
+    static ServerLevel levelFor(MinecraftServer server, String dimension)
+    {
+        ResourceLocation id = ResourceLocation.tryParse(dimension);
+        return id == null ? null : server.getLevel(ResourceKey.create(Registries.DIMENSION, id));
+    }
+
+    public static String dimensionId(Level level)
+    {
+        return level.dimension().location().toString();
+    }
+
     public static boolean isVillageOwner(UUID owner)
     {
         if (owner == null)
             return false;
+        Set<UUID> owners = villageOwners;
+        if (owners == null || villageOwnersFactionCount != VillageFactionManager.getFactions().size())
+            owners = refreshVillageOwners();
+        return owners.contains(owner);
+    }
 
+    private static Set<UUID> refreshVillageOwners()
+    {
+        Set<UUID> owners = new HashSet<>();
+        int count = VillageFactionManager.getFactions().size();
         for (VillageFaction faction : VillageFactionManager.getAllFactions())
         {
-            if (faction != null && faction.id != null
-                    && owner.equals(UUID.nameUUIDFromBytes(("cacxvecompat:village:" + faction.id).getBytes(StandardCharsets.UTF_8))))
-                return true;
+            if (faction != null && faction.id != null)
+                owners.add(villageOwner(faction));
         }
-        return false;
+        Set<UUID> snapshot = Set.copyOf(owners);
+        villageOwners = snapshot;
+        villageOwnersFactionCount = count;
+        return snapshot;
     }
 
     public static boolean canAccessDock(UUID owner, UUID player, boolean villageDock)
@@ -234,13 +318,8 @@ public final class VillageTradeManager
 
     public static String villageTypeForOwner(UUID owner)
     {
-        for (VillageFaction faction : VillageFactionManager.getAllFactions())
-        {
-            if (faction != null && faction.id != null && owner != null
-                    && owner.equals(UUID.nameUUIDFromBytes(("cacxvecompat:village:" + faction.id).getBytes(StandardCharsets.UTF_8))))
-                return villageType(faction);
-        }
-        return "";
+        VillageFaction faction = factionForOwner(owner);
+        return faction == null ? "" : villageType(faction);
     }
 
     public static List<Config.TradeDefinition> tradesFor(VillageFaction faction)
@@ -261,7 +340,7 @@ public final class VillageTradeManager
 
     private static Set<String> villageTypesFor(VillageFaction faction)
     {
-        Set<String> types = new java.util.HashSet<>();
+        Set<String> types = new HashSet<>();
         String key = villageTypeKey(faction);
         if (villageTypeData != null && villageTypeData.typeFor(key) != null)
             types.add(villageTypeData.typeFor(key));
@@ -275,13 +354,31 @@ public final class VillageTradeManager
 
     private static String villageTypeKey(VillageFaction faction)
     {
-        return faction.id + "@" + faction.center.asLong();
+        return faction.id + "@" + (faction.center == null ? 0L : faction.center.asLong());
     }
 
     private static String displayType(String id)
     {
         return Config.villageTypes.stream().filter(type -> type.id().equalsIgnoreCase(id))
                 .map(Config.VillageTypeDefinition::displayName).findFirst().orElse(id);
+    }
+
+    /**
+     * Village Expansion names AI villages itself (scoreboard team display name, see its villageNamesEnabled
+     * config), so docks reuse that name instead of inventing one.
+     */
+    static String villageDisplayName(ServerLevel level, VillageFaction faction)
+    {
+        PlayerTeam team = level.getScoreboard().getPlayerTeam(faction.id);
+        if (team != null)
+        {
+            String name = team.getDisplayName().getString();
+            if (!name.isBlank())
+                return name;
+        }
+        if (faction.specialName != null && !faction.specialName.isBlank())
+            return faction.specialName;
+        return faction.id;
     }
 
     public static boolean isVillageEndpoint(ServerLevel level, BlockPos position)
@@ -308,46 +405,78 @@ public final class VillageTradeManager
             return;
         if (!canAccessDock(playerRecord.owner, player.getUUID(), false))
             return;
+        if (PlayerMarket.isListed(level, dock))
+        {
+            player.displayClientMessage(Component.translatable("message.cacxvecompat.dock_is_market_stall"), false);
+            return;
+        }
 
         VillageFaction faction = factionForOwner(villageRecord.owner);
         Config.TradeDefinition trade = faction == null ? null : tradesFor(faction).stream()
             .filter(candidate -> candidate.id().equals(tradeId)).findFirst().orElse(null);
         if (trade == null && faction != null && tradeId != null && tradeId.startsWith("computed_"))
-            trade = Config.computeOffer(playerRecord.exportId, playerRecord.wantId,
+            trade = Config.computeOffer(sampleId(playerDock, 0), sampleId(playerDock, 1),
                 villageTypesFor(faction));
         if (trade == null)
             return;
         String baseTradeId = trade.id();
         int selectedMultiplier = multiplier == 1 ? PENDING_MULTIPLIERS.getOrDefault(dock, 1) : multiplier;
-        ROUTE_MULTIPLIERS.put(dock.immutable(), selectedMultiplier);
-        TARGET_MULTIPLIERS.put(target.immutable(), selectedMultiplier);
         PENDING_MULTIPLIERS.remove(dock);
         trade = Config.multiplyTrade(trade, selectedMultiplier);
         ensureCreativeVillageDock(level, target);
         if (level.getBlockEntity(target) instanceof CaravanDockBlockEntity villageDock)
         {
             villageDock.setOwner(villageRecord.owner);
-                Item villageExportItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(
-                    ResourceLocation.tryParse(trade.villageExportItem()));
-                Item villageImportItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(
-                    ResourceLocation.tryParse(trade.villageImportItem()));
-            villageDock.setOfferSamples(new ItemStack(villageExportItem), new ItemStack(villageImportItem));
+            villageDock.setOfferSamples(stack(trade.villageExportItem()), stack(trade.villageImportItem()));
         }
         ACTIVE_TRADES.put(target.immutable(), baseTradeId);
+        TARGET_MULTIPLIERS.put(target.immutable(), selectedMultiplier);
         applyVillageTrade(villageRecord, trade);
         applyPlayerTrade(playerRecord, trade);
-        Item playerExportItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(playerRecord.exportId));
-        Item playerWantItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(playerRecord.wantId));
-        playerDock.setOfferSamples(new ItemStack(playerExportItem), new ItemStack(playerWantItem));
+        playerDock.setOfferSamples(stack(playerRecord.exportId), stack(playerRecord.wantId));
         DockRegistry.get(level).setDirty();
-        SELECTED_ROUTES.put(dock.immutable(), target.immutable());
-        LAST_SELECTED_ROUTE = target.immutable();
-        if (playerDock.wagonSlot().getItem(0) != null && !playerDock.wagonSlot().getItem(0).isEmpty())
+        putRoute(level, dock, RouteEntry.village(target, dimensionId(level)), selectedMultiplier);
+        ensureDispatching(level, player, dock, playerDock);
+    }
+
+    /**
+     * Gets the dock's caravan moving on its (already configured) route: reuses a live idle wagon, otherwise
+     * deploys one from the caravan slot, then force-services so the first trip leaves immediately.
+     */
+    static void ensureDispatching(ServerLevel level, ServerPlayer player, BlockPos dockPos, CaravanDockBlockEntity dock)
+    {
+        DockRegistry registry = DockRegistry.get(level);
+        DockRegistry.Record record = registry.record(dockPos);
+        WagonCoachEntity wagon = liveWagon(level, record);
+        if (wagon == null && player != null && WagonRig.isWagonItem(dock.wagonSlot().getItem(0)))
         {
-            DockRegistry registry = DockRegistry.get(level);
-            if (registry.startOperation(level, dock, playerDock, player))
-                registry.serviceDock(level, dock, playerDock, true);
+            // Native startOperation warns "Nothing ships until you add more" when the chest is below the
+            // surplus floor, but compat routes force-service past that floor. Hide the export id for the
+            // call so the misleading warning is skipped (deploy() never reads it).
+            String exportId = record.exportId;
+            record.exportId = "";
+            boolean started;
+            try
+            {
+                started = registry.startOperation(level, dockPos, dock, player);
+            }
+            finally
+            {
+                record.exportId = exportId;
+            }
+            if (started)
+                wagon = liveWagon(level, record);
         }
+        if (wagon != null && wagon.isIdle())
+            registry.serviceDock(level, dockPos, dock, true);
+    }
+
+    static WagonCoachEntity liveWagon(ServerLevel level, DockRegistry.Record record)
+    {
+        if (record == null || !record.operating || record.wagonId == null)
+            return null;
+        return level.getEntity(record.wagonId) instanceof WagonCoachEntity wagon && wagon.isAlive() && !wagon.isDerelict()
+                ? wagon : null;
     }
 
     public static int routeMultiplier(BlockPos dock)
@@ -364,13 +493,16 @@ public final class VillageTradeManager
         DockRegistry.Record playerRecord = DockRegistry.get(level).record(dock);
         if (!canAccessDock(playerRecord.owner, player.getUUID(), false))
             return;
-        BlockPos target = SELECTED_ROUTES.get(dock);
-        if (target == null)
+        RouteEntry route = SELECTED_ROUTES.get(dock);
+        if (route == null)
         {
             PENDING_MULTIPLIERS.put(dock.immutable(), multiplier);
             LOGGER.debug("Stored pending route multiplier {}x for dock {}", multiplier, dock);
             return;
         }
+        if (route.kind() != RouteKind.VILLAGE)
+            return;
+        BlockPos target = route.target();
         DockRegistry.Record villageRecord = DockRegistry.get(level).peek(target);
         if (villageRecord == null)
             return;
@@ -387,9 +519,87 @@ public final class VillageTradeManager
         Config.TradeDefinition scaled = Config.multiplyTrade(base, multiplier);
         applyVillageTrade(villageRecord, scaled);
         applyPlayerTrade(DockRegistry.get(level).record(dock), scaled);
-        playerDock.setOfferSamples(new ItemStack(net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(scaled.villageImportItem()))),
-                new ItemStack(net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(scaled.villageExportItem()))));
+        playerDock.setOfferSamples(stack(scaled.villageImportItem()), stack(scaled.villageExportItem()));
         DockRegistry.get(level).setDirty();
+        persistRoutes(level.getServer());
+    }
+
+    /**
+     * Ends the dock's route or player deal. The record's amounts are zeroed so neither the native block
+     * ticker nor any partner can match it again; a wagon already on the road finishes its current trip.
+     */
+    public static boolean stopRoute(ServerLevel level, ServerPlayer player, BlockPos dock)
+    {
+        DockRegistry.Record record = DockRegistry.get(level).peek(dock);
+        if (record == null || !SELECTED_ROUTES.containsKey(dock))
+            return false;
+        if (player != null && !canAccessDock(record.owner, player.getUUID(), false))
+            return false;
+        clearRoute(level, dock);
+        record.exportAmt = 0;
+        record.wantAmt = 0;
+        DockRegistry.get(level).setDirty();
+        return true;
+    }
+
+    /** Ends every player deal pointed at a seller dock whose offer was withdrawn or destroyed. */
+    static void endDealsTargeting(ServerLevel level, BlockPos sellerDock)
+    {
+        endDealsTargeting(level, sellerDock, Component.translatable("message.cacxvecompat.deal_ended_offer_gone"));
+    }
+
+    static void endDealsTargeting(ServerLevel level, BlockPos sellerDock, Component reason)
+    {
+        String dimension = dimensionId(level);
+        DockRegistry registry = DockRegistry.get(level);
+        boolean changed = false;
+        for (Map.Entry<BlockPos, RouteEntry> entry : SELECTED_ROUTES.entrySet())
+        {
+            RouteEntry route = entry.getValue();
+            if (route.kind() != RouteKind.PLAYER || !route.target().equals(sellerDock)
+                    || !route.dimension().equals(dimension))
+                continue;
+            SELECTED_ROUTES.remove(entry.getKey());
+            ROUTE_MULTIPLIERS.remove(entry.getKey());
+            NEXT_PLAYER_ROUTE_SERVICE.remove(entry.getKey());
+            DockRegistry.Record buyer = registry.peek(entry.getKey());
+            if (buyer != null)
+            {
+                buyer.exportAmt = 0;
+                buyer.wantAmt = 0;
+                notifyOwner(level, buyer.owner, reason);
+            }
+            changed = true;
+        }
+        if (changed)
+        {
+            registry.setDirty();
+            persistRoutes(level.getServer());
+        }
+    }
+
+    static void onDockRemoved(ServerLevel level, BlockPos pos)
+    {
+        RouteEntry removed = SELECTED_ROUTES.get(pos);
+        if (removed != null && removed.dimension().equals(dimensionId(level)))
+            clearRoute(level, pos);
+        PENDING_MULTIPLIERS.remove(pos);
+    }
+
+    private static void notifyOwner(ServerLevel level, UUID owner, Component message)
+    {
+        if (owner == null)
+            return;
+        ServerPlayer player = level.getServer().getPlayerList().getPlayer(owner);
+        if (player != null)
+            player.displayClientMessage(message, false);
+    }
+
+    static void notifyDockOwner(ServerLevel level, BlockPos dock, Component message)
+    {
+        DockRegistry.Record record = DockRegistry.get(level).peek(dock);
+        if (record != null)
+            notifyOwner(level, record.owner, message);
     }
 
     public static Config.TradeDefinition computedOfferFor(VillageFaction faction, String exportId, String wantId)
@@ -422,8 +632,10 @@ public final class VillageTradeManager
 
     private static VillageFaction factionForOwner(UUID owner)
     {
+        if (owner == null)
+            return null;
         for (VillageFaction faction : VillageFactionManager.getAllFactions())
-            if (owner != null && faction != null && owner.equals(villageOwner(faction)))
+            if (faction != null && faction.id != null && owner.equals(villageOwner(faction)))
                 return faction;
         return null;
     }
@@ -438,15 +650,90 @@ public final class VillageTradeManager
         return UUID.nameUUIDFromBytes(("cacxvecompat:village:" + faction.id).getBytes(StandardCharsets.UTF_8));
     }
 
+    public static RouteEntry route(BlockPos dock)
+    {
+        return dock == null ? null : SELECTED_ROUTES.get(dock);
+    }
+
     public static BlockPos selectedRoute(BlockPos dock)
     {
-        return dock == null ? LAST_SELECTED_ROUTE : SELECTED_ROUTES.get(dock);
+        RouteEntry route = route(dock);
+        return route == null ? null : route.target();
+    }
+
+    static Map<BlockPos, RouteEntry> routes()
+    {
+        return new HashMap<>(SELECTED_ROUTES);
+    }
+
+    static void putRoute(ServerLevel level, BlockPos dock, RouteEntry route, int multiplier)
+    {
+        SELECTED_ROUTES.put(dock.immutable(), route);
+        ROUTE_MULTIPLIERS.put(dock.immutable(), multiplier);
+        NEXT_PLAYER_ROUTE_SERVICE.remove(dock);
+        persistRoutes(level.getServer());
+    }
+
+    /** Replaces a running route's entry (e.g. its trip count) without restarting it. */
+    static void updateRoute(ServerLevel level, BlockPos dock, RouteEntry route)
+    {
+        if (SELECTED_ROUTES.replace(dock, route) != null)
+            persistRoutes(level.getServer());
+    }
+
+    static void clearRoute(ServerLevel level, BlockPos dock)
+    {
+        SELECTED_ROUTES.remove(dock);
+        ROUTE_MULTIPLIERS.remove(dock);
+        NEXT_PLAYER_ROUTE_SERVICE.remove(dock);
+        persistRoutes(level.getServer());
     }
 
     /** Test-only: registers a route directly, bypassing the faction/UI lookups in selectRoute(). */
     public static void registerSelectedRouteForTest(BlockPos player, BlockPos village)
     {
-        SELECTED_ROUTES.put(player.immutable(), village.immutable());
+        SELECTED_ROUTES.put(player.immutable(), RouteEntry.village(village, RouteEntry.OVERWORLD));
+    }
+
+    private static RouteData routeData(MinecraftServer server)
+    {
+        return server.overworld().getDataStorage().computeIfAbsent(RouteData::load, RouteData::new, RouteData.ID);
+    }
+
+    private static void persistRoutes(MinecraftServer server)
+    {
+        if (server == null)
+            return;
+        Map<BlockPos, Integer> multipliers = new HashMap<>();
+        for (BlockPos dock : SELECTED_ROUTES.keySet())
+        {
+            Integer multiplier = ROUTE_MULTIPLIERS.get(dock);
+            if (multiplier != null)
+                multipliers.put(dock, multiplier);
+        }
+        routeData(server).replaceWith(SELECTED_ROUTES, multipliers, ACTIVE_TRADES, TARGET_MULTIPLIERS);
+    }
+
+    static String sampleId(CaravanDockBlockEntity dock, int slot)
+    {
+        ItemStack sample = dock.offerSamples().getItem(slot);
+        if (sample.isEmpty())
+            return "";
+        ResourceLocation key = ForgeRegistries.ITEMS.getKey(sample.getItem());
+        return key == null ? "" : key.toString();
+    }
+
+    static Item item(String id)
+    {
+        ResourceLocation key = id == null || id.isBlank() ? null : ResourceLocation.tryParse(id);
+        Item item = key == null ? null : ForgeRegistries.ITEMS.getValue(key);
+        return item == Items.AIR ? null : item;
+    }
+
+    static ItemStack stack(String id)
+    {
+        Item item = item(id);
+        return item == null ? ItemStack.EMPTY : new ItemStack(item);
     }
 
     private static boolean isVillageDock(ServerLevel level, BlockPos position)
@@ -510,18 +797,13 @@ public final class VillageTradeManager
         if (!(blockEntity instanceof CaravanDockBlockEntity dock))
             return;
 
-        String name = VillageNameManager.nameFor(faction.id);
-        if (name == null || name.isBlank())
-            name = faction.id;
-        UUID owner = UUID.nameUUIDFromBytes(("cacxvecompat:village:" + faction.id).getBytes(StandardCharsets.UTF_8));
-        Item exportItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(trade.villageExportItem()));
-        Item importItem = net.minecraftforge.registries.ForgeRegistries.ITEMS.getValue(ResourceLocation.tryParse(trade.villageImportItem()));
+        UUID owner = villageOwner(faction);
         dock.setOwner(owner);
-        dock.setOfferSamples(new ItemStack(exportItem), new ItemStack(importItem));
+        dock.setOfferSamples(stack(trade.villageExportItem()), stack(trade.villageImportItem()));
 
         DockRegistry.Record record = DockRegistry.get(level).record(dockPos);
         record.owner = owner;
-        record.ownerName = name;
+        record.ownerName = villageDisplayName(level, faction);
         applyVillageTrade(record, trade);
         record.creative = true;
         record.banditMode = false;

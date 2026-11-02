@@ -5,6 +5,8 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.extensions.IForgeMenuType;
 import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.level.BlockEvent;
+import net.minecraftforge.event.server.ServerStartedEvent;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -47,12 +49,26 @@ public class CaravansAndConvoysCompat
     }
 
     @SubscribeEvent
+    public void onServerStarted(ServerStartedEvent event)
+    {
+        VillageTradeManager.onServerStarted(event.getServer());
+    }
+
+    @SubscribeEvent
+    public void onServerStopped(ServerStoppedEvent event)
+    {
+        VillageTradeManager.onServerStopped();
+        PlayerMarket.onServerStopped();
+        RouteNetwork.onServerStopped();
+    }
+
+    @SubscribeEvent
     public void onServerTick(TickEvent.ServerTickEvent event)
     {
         if (event.phase == TickEvent.Phase.END)
         {
-            VillageNameManager.tick(event.getServer());
             VillageTradeManager.tick(event.getServer());
+            PlayerMarket.tick(event.getServer());
             RouteNetwork.tickStatus(event.getServer());
         }
     }

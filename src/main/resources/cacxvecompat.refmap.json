@@ -5,31 +5,6 @@
     },
     "com/cacxve/mixin/WagonArrivalMixin": {
       "tick": "Lcom/warborn/caravansconvoys/entity/WagonCoachEntity;m_8119_()V"
-    },
-    "com/cacxve/mixin/CaravanPanelScreenMixin": {
-      "init": "Lcom/warborn/caravansconvoys/client/CaravanPanelScreen;m_7856_()V"
-    },
-    "com/cacxve/mixin/AbstractContainerScreenAccessor": {
-      "topPos": "f_97736_:I",
-      "imageHeight": "f_97727_:I"
-    },
-    "com/cacxve/mixin/CaravanDockRouteStatusMixin": {
-      "renderLabels": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_280003_(Lnet/minecraft/client/gui/GuiGraphics;II)V"
-    },
-    "com/cacxve/mixin/CaravanDockStatusMixin": {
-      "renderLabels": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_280003_(Lnet/minecraft/client/gui/GuiGraphics;II)V"
-    },
-    "com/cacxve/mixin/ScreenAccessor": {
-      "addRenderableWidget": "m_142416_(Lnet/minecraft/client/gui/components/events/GuiEventListener;)Lnet/minecraft/client/gui/components/events/GuiEventListener;",
-      "removeWidget": "m_169411_(Lnet/minecraft/client/gui/components/events/GuiEventListener;)V"
-    },
-    "com/cacxve/mixin/CaravanDockScreenMixin": {
-      "init": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_7856_()V"
-    },
-    "com/cacxve/mixin/RouteSelectionScreenMixin": {
-      "init": "Lcom/warborn/caravansconvoys/client/MatchmakingScreen;m_7856_()V",
-      "Lnet/minecraft/network/chat/Component;translatable(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;": "Lnet/minecraft/network/chat/Component;m_237115_(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;",
-      "render": "Lcom/warborn/caravansconvoys/client/MatchmakingScreen;m_88315_(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"
     }
   },
   "data": {
@@ -39,30 +14,6 @@
       },
       "com/cacxve/mixin/WagonArrivalMixin": {
         "tick": "Lcom/warborn/caravansconvoys/entity/WagonCoachEntity;m_8119_()V"
-      },
-      "com/cacxve/mixin/CaravanPanelScreenMixin": {
-        "init": "Lcom/warborn/caravansconvoys/client/CaravanPanelScreen;m_7856_()V"
-      },
-      "com/cacxve/mixin/AbstractContainerScreenAccessor": {
-        "topPos": "f_97736_:I",
-        "imageHeight": "f_97727_:I"
-      },
-      "com/cacxve/mixin/CaravanDockRouteStatusMixin": {
-        "renderLabels": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_280003_(Lnet/minecraft/client/gui/GuiGraphics;II)V"
-      },
-      "com/cacxve/mixin/CaravanDockStatusMixin": {
-        "renderLabels": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_280003_(Lnet/minecraft/client/gui/GuiGraphics;II)V"
-      },
-      "com/cacxve/mixin/ScreenAccessor": {
-        "removeWidget": "m_169411_(Lnet/minecraft/client/gui/components/events/GuiEventListener;)V"
-      },
-      "com/cacxve/mixin/CaravanDockScreenMixin": {
-        "init": "Lcom/warborn/caravansconvoys/client/CaravanDockScreen;m_7856_()V"
-      },
-      "com/cacxve/mixin/RouteSelectionScreenMixin": {
-        "init": "Lcom/warborn/caravansconvoys/client/MatchmakingScreen;m_7856_()V",
-        "Lnet/minecraft/network/chat/Component;translatable(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;": "Lnet/minecraft/network/chat/Component;m_237115_(Ljava/lang/String;)Lnet/minecraft/network/chat/MutableComponent;",
-        "render": "Lcom/warborn/caravansconvoys/client/MatchmakingScreen;m_88315_(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"
       }
     }
   }
